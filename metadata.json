@@ -1,0 +1,6 @@
+{
+  "name": "NEXUS AI OS",
+  "description": "Your Computer. Your Intelligence. Your World. A futuristic desktop AI operating system powered by Gemini and specialized autonomous AI agents.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

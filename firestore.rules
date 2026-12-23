@@ -1,0 +1,138 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Validation Blueprints
+    function isValidWorkspaceState(data, userId) {
+      return data.keys().hasAll(['ownerId', 'theme', 'wallpaperId', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'theme', 'wallpaperId', 'customInstructions', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.theme in ['dark', 'light']
+        && data.wallpaperId is string && data.wallpaperId.size() >= 1 && data.wallpaperId.size() <= 64
+        && (!('customInstructions' in data) || (data.customInstructions is string && data.customInstructions.size() <= 2000))
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidOsFile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'kind', 'drive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'kind', 'drive', 'parentId', 'content', 'category', 'summary', 'sizeBytes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.kind in ['folder', 'document', 'spreadsheet', 'image', 'video', 'code']
+        && data.drive in ['local', 'cloud']
+        && (!('parentId' in data) || (data.parentId is string && data.parentId.size() <= 128))
+        && (!('content' in data) || (data.content is string && data.content.size() <= 100000))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 64))
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 2000))
+        && (!('sizeBytes' in data) || (data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 500000000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemoryItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'content', 'category', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'content', 'category', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 4000
+        && data.category in ['Preference', 'Project', 'Business', 'Document', 'Instruction']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, userId) {
+      return data.keys().hasAll(['ownerId', 'actor', 'action', 'severity', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'actor', 'action', 'severity', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.actor is string && data.actor.size() >= 1 && data.actor.size() <= 120
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 500
+        && data.severity in ['info', 'warning', 'approval', 'blocked']
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    // User-scoped OS Settings
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isValidId(userId) && isValidId(settingId) && isOwner(userId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(userId) && isValidId(settingId) && isOwner(userId)
+        && isValidWorkspaceState(incoming(), userId);
+      allow update: if isVerified() && isValidId(userId) && isValidId(settingId) && isOwner(userId)
+        && isValidWorkspaceState(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'wallpaperId', 'customInstructions', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // User-scoped Files (File Explorer & Cloud Drive)
+    match /users/{userId}/files/{fileId} {
+      allow get: if isValidId(userId) && isValidId(fileId) && isOwner(userId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(userId) && isValidId(fileId) && isOwner(userId)
+        && isValidOsFile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isValidId(fileId) && isOwner(userId)
+        && isValidOsFile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'parentId', 'content', 'category', 'summary', 'sizeBytes', 'drive', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(userId) && isValidId(fileId) && isOwner(userId);
+    }
+
+    // User-scoped Persistent AI Memories
+    match /users/{userId}/memories/{memoryId} {
+      allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(userId) && isValidId(memoryId) && isOwner(userId)
+        && isValidMemoryItem(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isValidId(memoryId) && isOwner(userId)
+        && isValidMemoryItem(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+    }
+
+    // Append-only Security Audit Logs
+    match /users/{userId}/auditLogs/{logId} {
+      allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(userId) && isValidId(logId) && isOwner(userId)
+        && isValidAuditLog(incoming(), userId);
+      allow update, delete: if false;
+    }
+  }
+}
